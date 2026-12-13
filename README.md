@@ -1,5 +1,15 @@
 # oir
 
+## Update Oir itself
+
+```sh
+oir self update  # or: oir self up
+```
+
+This updates the copy of Oir you're running from the latest `dector/oir`
+GitHub release. It verifies the download and leaves your other installed tools
+alone. The release must have a build for your platform.
+
 ## Install extra binaries from a release
 
 Use `--with <name>` to install another binary alongside the project's main

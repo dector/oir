@@ -31,6 +31,7 @@ func New() *cli.Command {
 		Commands: []*cli.Command{
 			newInstallCommand(),
 			newUpdateCommand(),
+			newSelfCommand(),
 			newAliasCommand(),
 			newSearchCommand(),
 			newRefreshCommand(),
