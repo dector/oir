@@ -131,6 +131,10 @@ func resolveInstallArgument(ctx context.Context, cmd *cli.Command, raw string) (
 			return catalog.Resolution{}, err
 		}
 	}
+	return resolveToolArgument(ctx, cmd, raw, c)
+}
+
+func resolveToolArgument(ctx context.Context, cmd *cli.Command, raw string, c *catalog.Catalog) (catalog.Resolution, error) {
 	if catalog.Explicit(raw) {
 		sp, err := spec.Parse(raw)
 		return catalog.Resolution{Spec: sp}, err
@@ -152,7 +156,7 @@ func resolveInstallArgument(ctx context.Context, cmd *cli.Command, raw string) (
 	return c.Resolve(ctx, raw, users)
 }
 
-// This boundary accepts only a concrete spec; provenance stays in the CLI.
+// Both install and update pass a concrete spec; provenance stays in the CLI.
 var installResolved = func(ctx context.Context, cmd *cli.Command, sp spec.Spec) (*install.Result, error) {
 	in, err := newInstaller(cmd)
 	if err != nil {

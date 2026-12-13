@@ -16,8 +16,8 @@ func newUpdateCommand() *cli.Command {
 	return &cli.Command{
 		Name:      "update",
 		Aliases:   []string{"up"},
-		Usage:     "Update every installed tool to its latest release",
-		UsageText: "oir update [flags]",
+		Usage:     "Update selected installed tools (or all installed tools) to their latest releases",
+		UsageText: "oir update [flags] [tool ...]",
 		Flags: []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "no-verify",
@@ -34,10 +34,6 @@ func newUpdateCommand() *cli.Command {
 }
 
 func runUpdate(ctx context.Context, cmd *cli.Command) error {
-	if cmd.Args().Len() > 0 {
-		return fmt.Errorf("update takes no arguments, got %d", cmd.Args().Len())
-	}
-
 	warnRootBinDir(cmd, os.Geteuid())
 
 	st, err := store.Default()
@@ -51,34 +47,38 @@ func runUpdate(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	keys := uniqueKeys(installed)
-	if len(keys) == 0 {
+	args := cmd.Args().Slice()
+	if len(args) == 0 && len(keys) == 0 {
 		fmt.Fprintln(cmd.Writer, style.Muted("no tools installed"))
 
 		return nil
 	}
 
-	in, err := newInstaller(cmd)
-	if err != nil {
-		return err
-	}
-
 	var updated, current int
 	var failed []string
+	recordFailure := func(name string, err error) {
+		fmt.Fprintf(cmd.ErrWriter, "%s: %s\n", style.Name(name), style.Error(err.Error()))
+		failed = append(failed, name)
+	}
 
-	for _, key := range keys {
-		sp, err := spec.FromKey(key)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrWriter, "%s: %s\n", style.Name(key), style.Error(err.Error()))
-			failed = append(failed, key)
-
-			continue
+	var targets []spec.Spec
+	if len(args) == 0 {
+		for _, key := range keys {
+			sp, err := spec.FromKey(key)
+			if err != nil {
+				recordFailure(key, err)
+				continue
+			}
+			targets = append(targets, sp)
 		}
+	} else {
+		targets = resolveUpdateTargets(ctx, cmd, args, keys, recordFailure)
+	}
 
-		res, err := in.Run(ctx, sp)
+	for _, sp := range targets {
+		res, err := installResolved(ctx, cmd, sp)
 		if err != nil {
-			fmt.Fprintf(cmd.ErrWriter, "%s: %s\n", style.Name(sp.String()), style.Error(err.Error()))
-			failed = append(failed, sp.String())
-
+			recordFailure(sp.String(), err)
 			continue
 		}
 
@@ -101,6 +101,40 @@ func runUpdate(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	return nil
+}
+
+func resolveUpdateTargets(ctx context.Context, cmd *cli.Command, args, keys []string, recordFailure func(string, error)) []spec.Spec {
+	installed := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		installed[key] = true
+	}
+
+	seen := make(map[string]bool)
+	var targets []spec.Spec
+	for _, arg := range args {
+		if strings.Contains(arg, "@") {
+			recordFailure(arg, fmt.Errorf("update only supports the latest release; omit @version"))
+			continue
+		}
+		resolved, err := resolveToolArgument(ctx, cmd, arg, nil)
+		if err != nil {
+			recordFailure(arg, err)
+			continue
+		}
+		sp := resolved.Spec
+		key := sp.Key()
+		if !installed[key] {
+			recordFailure(arg, fmt.Errorf("%s is not installed", key))
+			continue
+		}
+		if !seen[key] {
+			seen[key] = true
+			sp.Version = "" // Aliases select a repository, not a release to update to.
+			targets = append(targets, sp)
+		}
+	}
+
+	return targets
 }
 
 // uniqueKeys returns the distinct store keys in list order. List is already
