@@ -46,6 +46,13 @@ func Ensure(target, linkPath string, owned func(string) bool, force bool) (bool,
 	return true, nil
 }
 
+// Check reports whether Ensure would refuse to replace an existing path.
+func Check(target, linkPath string, owned func(string) bool, force bool) error {
+	_, err := checkExisting(linkPath, target, owned, force)
+
+	return err
+}
+
 // checkExisting reports whether the link is already correct, or an error if
 // replacing it is unsafe.
 func checkExisting(linkPath, target string, owned func(string) bool, force bool) (bool, error) {

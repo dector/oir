@@ -46,9 +46,13 @@ func newInstallCommand() *cli.Command {
 				Name:  "clear",
 				Usage: "With --exe-only, remove existing package files instead of keeping them",
 			},
+			&cli.StringSliceFlag{
+				Name:  "with",
+				Usage: "Also install a named binary from a separate release asset (repeatable; saved for updates)",
+			},
 			&cli.StringFlag{
 				Name:  "bin",
-				Usage: "Directory to symlink the binary into",
+				Usage: "Directory to symlink the binaries into",
 				Value: defaultBinDir(),
 			},
 		},
@@ -101,6 +105,11 @@ func runInstall(ctx context.Context, cmd *cli.Command) error {
 	fmt.Fprintf(cmd.Writer, "  %s %s\n  %s %s\n",
 		style.Muted("binary"), res.Binary,
 		style.Muted("link  "), res.Link)
+	for _, companion := range res.Companions {
+		fmt.Fprintf(cmd.Writer, "  %s %s\n  %s %s\n",
+			style.Muted("binary"), companion.Binary,
+			style.Muted("link  "), companion.Link)
+	}
 
 	if !pathHasDir(os.Getenv("PATH"), filepath.Dir(res.Link)) {
 		fmt.Fprintf(cmd.ErrWriter, "%s %s is not on your PATH\n", style.Warn("warning:"), filepath.Dir(res.Link))
@@ -176,6 +185,7 @@ func newInstaller(cmd *cli.Command) (*install.Installer, error) {
 		OnlyBinary: cmd.Bool("exe-only"),
 		Clear:      cmd.Bool("clear"),
 		Force:      cmd.Bool("force"),
+		With:       cmd.StringSlice("with"),
 		Stdout:     cmd.Writer,
 		Stderr:     cmd.ErrWriter,
 	}), nil

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -68,9 +69,8 @@ type Installed struct {
 
 // List returns every installed version, sorted by key then version.
 //
-// A version directory is one that holds the installed files directly, i.e. it
-// contains regular files but no subdirectories. This matches the layout written
-// by Place and also finds installs made before metadata was recorded.
+// A release-level .oir.json marks a version directory. For older installs
+// without metadata, look for a directory with files and no subdirectories.
 func (s *Store) List() ([]Installed, error) {
 	root := filepath.Join(s.Root, "installs")
 
@@ -91,19 +91,26 @@ func (s *Store) List() ([]Installed, error) {
 			return fs.SkipDir
 		}
 
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		// Only backend/owner/repo/version directories hold release metadata.
+		// The same filename at backend/owner/repo records repo preferences.
+		depth := strings.Count(filepath.ToSlash(rel), "/")
+		if depth < 3 {
+			return nil
+		}
+
 		isVersion, hasFile, err := versionDir(path)
 		if err != nil {
 			return err
 		}
-		if path == root || !isVersion || !hasFile {
-			return nil
+		if !isVersion || !hasFile {
+			return fs.SkipDir
 		}
 
-		rel, err := filepath.Rel(root, filepath.Dir(path))
-		if err != nil {
-			return err
-		}
-		key := filepath.ToSlash(rel)
+		key := filepath.ToSlash(filepath.Dir(rel))
 
 		meta, _, err := s.ReadMeta(key, d.Name())
 		if err != nil {
@@ -221,40 +228,43 @@ func (s *Store) Remove(key, version string) error {
 }
 
 // ClearExcept removes everything in a version directory except the given
-// slash-separated path and the metadata file. Directories on the way to keep
-// are retained, so a nested binary survives. It is used to drop package files
-// when a tool switches to binary-only mode.
-func (s *Store) ClearExcept(key, version, keep string) error {
-	keep = filepath.Clean(filepath.FromSlash(keep))
-	if keep == "." || keep == ".." {
-		return fmt.Errorf("invalid path to keep: %q", keep)
+// slash-separated binary paths and the metadata file.
+func (s *Store) ClearExcept(key, version string, keep ...string) error {
+	paths := make([]string, 0, len(keep))
+	for _, p := range keep {
+		p = filepath.Clean(filepath.FromSlash(p))
+		if p == "." || !filepath.IsLocal(p) {
+			return fmt.Errorf("invalid path to keep: %q", p)
+		}
+		paths = append(paths, p)
 	}
 
-	return clearExcept(s.Dir(key, version), keep)
+	return clearExcept(s.Dir(key, version), paths)
 }
 
-func clearExcept(dir, keep string) error {
+func clearExcept(dir string, keep []string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
 	}
 
-	head, rest, hasRest := strings.Cut(keep, string(filepath.Separator))
+	children := make(map[string][]string)
+	for _, p := range keep {
+		head, rest, _ := strings.Cut(p, string(filepath.Separator))
+		children[head] = append(children[head], rest)
+	}
 	for _, e := range entries {
 		if e.Name() == metaFile {
 			continue
 		}
-		if e.Name() != head {
-			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+		path := filepath.Join(dir, e.Name())
+		switch paths := children[e.Name()]; {
+		case len(paths) == 0:
+			if err := os.RemoveAll(path); err != nil {
 				return err
 			}
-			continue
-		}
-		if !hasRest {
-			continue
-		}
-		if e.IsDir() {
-			if err := clearExcept(filepath.Join(dir, e.Name()), rest); err != nil {
+		case e.IsDir() && !slices.Contains(paths, ""):
+			if err := clearExcept(path, paths); err != nil {
 				return err
 			}
 		}

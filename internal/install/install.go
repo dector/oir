@@ -6,9 +6,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 
 	"github.com/dector/oir/internal/link"
 	"github.com/dector/oir/internal/registry"
@@ -37,7 +38,9 @@ type Options struct {
 	// Clear removes the package files when switching to binary-only mode.
 	Clear bool
 	// Force replaces links oir already owns.
-	Force  bool
+	Force bool
+	// With adds named companion binaries to the repo's saved preferences.
+	With   []string
 	Stdout io.Writer
 	Stderr io.Writer
 }
@@ -53,6 +56,7 @@ type Installer struct {
 	OnlyBinary bool
 	Clear      bool
 	Force      bool
+	With       []string
 	Stdout     io.Writer
 	Stderr     io.Writer
 }
@@ -77,6 +81,7 @@ func New(opts Options) *Installer {
 		OnlyBinary: opts.OnlyBinary,
 		Clear:      opts.Clear,
 		Force:      opts.Force,
+		With:       opts.With,
 		Stdout:     stdout,
 		Stderr:     stderr,
 	}
@@ -84,13 +89,19 @@ func New(opts Options) *Installer {
 
 // Result describes a finished install.
 type Result struct {
-	Spec     spec.Spec
-	Version  string
-	Asset    string
-	Binary   string
-	Link     string
-	Changed  bool
-	UpToDate bool // the requested version was already installed unchanged
+	Spec       spec.Spec
+	Version    string
+	Asset      string
+	Binary     string
+	Link       string
+	Companions []BinaryLink
+	Changed    bool
+	UpToDate   bool // the requested version was already installed unchanged
+}
+
+type BinaryLink struct {
+	Binary string
+	Link   string
 }
 
 // Run resolves and installs sp.
@@ -101,6 +112,16 @@ type Result struct {
 func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	if in.Full && in.OnlyBinary {
 		return nil, fmt.Errorf("--full and --exe-only are mutually exclusive")
+	}
+
+	key := sp.Key()
+	prefs, err := in.Store.ReadRepoMeta(key)
+	if err != nil {
+		return nil, fmt.Errorf("read preferences for %s: %w", sp, err)
+	}
+	with, err := mergeCompanions(sp.Repo, prefs.With, in.With)
+	if err != nil {
+		return nil, err
 	}
 
 	backend, err := in.Backends.Get(string(sp.Backend))
@@ -114,7 +135,6 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	}
 
 	version := rel.Tag
-	key := sp.Key()
 	name := sp.Repo
 	dir := in.Store.Dir(key, version)
 
@@ -130,6 +150,10 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		return nil, err
 	}
 	res.Asset = asset.Name
+	companions, err := pickCompanions(rel.Assets, asset, with, in.Platform)
+	if err != nil {
+		return nil, err
+	}
 
 	// A corrupt metadata file reads as absent, so the install self-heals by
 	// reinstalling and overwriting it.
@@ -143,24 +167,26 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	}
 	fmt.Fprintf(in.Stdout, "install mode for %s: %s\n", style.Name(sp.String()), mode)
 
-	// Switching an existing install back to binary-only must not touch the
-	// files unless --clear is given, so it skips the reinstall path entirely.
-	if in.OnlyBinary && in.Store.Has(key, version) {
-		return in.switchToBinary(key, version, name, meta, hasMeta, res)
+	// Switching the layout of an existing install doesn't need a download if
+	// all requested companions are already installed and unchanged.
+	hasInstall := in.Store.Has(key, version)
+	companionsCurrent := companionsMatch(dir, companions, meta.Companions)
+	prefsChanged := !slices.Equal(with, prefs.With)
+	if in.OnlyBinary && hasInstall && companionsCurrent {
+		if err := in.switchToBinary(key, name, meta, hasMeta, res); err != nil {
+			return nil, err
+		}
+
+		return in.finish(key, with, prefsChanged, res, meta.Companions)
 	}
 
-	if in.Store.Has(key, version) && !in.Force {
-		if hasMeta && !assetChanged(meta, asset) && meta.Binary != "" && meta.Full == full {
+	if hasInstall && !in.Force {
+		if hasMeta && !assetChanged(meta, asset) && meta.Binary != "" && meta.Full == full && companionsCurrent {
 			fmt.Fprintf(in.Stdout, "%s %s %s, already installed\n", style.Muted("skipping"), style.Name(sp.String()), version)
 			res.Binary = filepath.Join(dir, filepath.FromSlash(meta.Binary))
-			changed, err := in.linkBinary(name, res)
-			if err != nil {
-				return nil, err
-			}
-			res.Changed = changed
 			res.UpToDate = true
 
-			return res, nil
+			return in.finish(key, with, prefsChanged, res, meta.Companions)
 		}
 		if hasMeta {
 			switch {
@@ -169,6 +195,9 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 					style.Warn("warn:"), style.Name(sp.String()), version, meta.Asset, asset.Name)
 			case meta.Binary == "":
 				fmt.Fprintf(in.Stderr, "%s %s %s installed by an older oir, reinstalling\n",
+					style.Warn("warn:"), style.Name(sp.String()), version)
+			case !companionsCurrent:
+				fmt.Fprintf(in.Stderr, "%s %s %s companion assets changed, reinstalling\n",
 					style.Warn("warn:"), style.Name(sp.String()), version)
 			default:
 				fmt.Fprintf(in.Stderr, "%s %s %s switching to the full package layout, reinstalling\n",
@@ -189,66 +218,74 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		}
 	}()
 
-	binPath, err := backend.Materialize(ctx, registry.MaterializeRequest{
-		Release:  rel,
-		Asset:    asset,
-		Dir:      staging,
-		Repo:     name,
-		Full:     full,
-		NoVerify: in.NoVerify,
-		Log:      in.Stderr,
-	})
+	var binRel string
+	var kept *store.Companions
+	if in.OnlyBinary && !in.Clear && hasMeta && !assetChanged(meta, asset) && installedBinary(dir, meta.Binary) {
+		// Stage a copy so adding a companion neither drops retained package
+		// files nor changes the current install if a download fails.
+		if err := os.CopyFS(staging, os.DirFS(dir)); err != nil {
+			return nil, fmt.Errorf("keep existing package files: %w", err)
+		}
+		binRel = meta.Binary
+		kept = meta.Companions
+	} else {
+		binRel, err = in.materialize(ctx, backend, rel, asset, staging, name, full)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	installed, err := in.materializeCompanions(ctx, backend, rel, companions, staging, full, kept)
 	if err != nil {
 		return nil, err
 	}
-
-	relPath, err := filepath.Rel(staging, binPath)
-	if err != nil || relPath == ".." || strings.HasPrefix(relPath, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("binary %s is outside the install dir", binPath)
+	if err := store.WriteStagedMeta(staging, store.Meta{
+		Asset:      asset.Name,
+		Digest:     asset.Digest,
+		AssetID:    asset.ID,
+		Binary:     binRel,
+		Full:       full,
+		Companions: installed,
+	}); err != nil {
+		return nil, fmt.Errorf("record install metadata: %w", err)
 	}
-	relPath = filepath.ToSlash(relPath)
 
+	res.Binary = filepath.Join(dir, filepath.FromSlash(binRel))
+	if installed != nil {
+		for _, binary := range in.linksFor(res, installed) {
+			if err := link.Check(binary.Binary, binary.Link, in.Store.Owns, in.Force); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := in.Store.Adopt(key, version, staging); err != nil {
 		return nil, err
 	}
 	staging = "" // ownership has moved into the store
 
-	res.Binary = filepath.Join(dir, filepath.FromSlash(relPath))
-
-	if err := in.Store.WriteMeta(key, version, store.Meta{
-		Asset:   asset.Name,
-		Digest:  asset.Digest,
-		AssetID: asset.ID,
-		Binary:  relPath,
-		Full:    full,
-	}); err != nil {
-		fmt.Fprintf(in.Stderr, "%s record install metadata: %v\n", style.Warn("warning:"), err)
-	}
-
-	changed, err := in.linkBinary(name, res)
-	if err != nil {
-		return nil, err
-	}
-	res.Changed = changed
-
-	return res, nil
+	return in.finish(key, with, prefsChanged, res, installed)
 }
 
-// switchToBinary records binary-only mode for an existing install. The package
-// files are left untouched unless clear is set, in which case everything except
-// the binary and its metadata is removed. It never downloads anything.
-func (in *Installer) switchToBinary(key, version, name string, meta store.Meta, hasMeta bool, res *Result) (*Result, error) {
+// switchToBinary records binary-only mode for an existing install without
+// downloading anything. --clear keeps every linked binary and the metadata.
+func (in *Installer) switchToBinary(key, name string, meta store.Meta, hasMeta bool, res *Result) error {
+	version := res.Version
 	dir := in.Store.Dir(key, version)
 
 	binRel := name
 	if hasMeta && meta.Binary != "" {
 		binRel = meta.Binary
 	}
-	binPath := filepath.Join(dir, filepath.FromSlash(binRel))
 
 	if in.Clear {
-		if err := in.Store.ClearExcept(key, version, binRel); err != nil {
-			return nil, err
+		keep := []string{binRel}
+		if meta.Companions != nil {
+			for _, companion := range *meta.Companions {
+				keep = append(keep, companion.Binary)
+			}
+		}
+		if err := in.Store.ClearExcept(key, version, keep...); err != nil {
+			return err
 		}
 		fmt.Fprintf(in.Stdout, "%s %s %s, package files removed\n",
 			style.Muted("cleared"), style.Name(res.Spec.String()), version)
@@ -263,43 +300,55 @@ func (in *Installer) switchToBinary(key, version, name string, meta store.Meta, 
 		fmt.Fprintf(in.Stderr, "%s record install metadata: %v\n", style.Warn("warning:"), err)
 	}
 
-	res.Binary = binPath
-	changed, err := in.linkBinary(name, res)
-	if err != nil {
-		return nil, err
-	}
-	res.Changed = changed
+	res.Binary = filepath.Join(dir, filepath.FromSlash(binRel))
 	res.UpToDate = true
+
+	return nil
+}
+
+func (in *Installer) linksFor(res *Result, companions *store.Companions) []BinaryLink {
+	links := []BinaryLink{{Binary: res.Binary, Link: res.Link}}
+	if companions != nil {
+		dir := in.Store.Dir(res.Spec.Key(), res.Version)
+		for _, name := range slices.Sorted(maps.Keys(*companions)) {
+			links = append(links, BinaryLink{
+				Binary: filepath.Join(dir, filepath.FromSlash((*companions)[name].Binary)),
+				Link:   filepath.Join(in.BinDir, name),
+			})
+		}
+	}
+
+	return links
+}
+
+func (in *Installer) finish(key string, with []string, prefsChanged bool, res *Result, companions *store.Companions) (*Result, error) {
+	links := in.linksFor(res, companions)
+	for _, binary := range links {
+		changed, err := link.Ensure(binary.Binary, binary.Link, in.Store.Owns, in.Force)
+		if err != nil {
+			return nil, err
+		}
+		res.Changed = res.Changed || changed
+	}
+	res.Companions = links[1:]
+
+	if prefsChanged {
+		if err := in.Store.WriteRepoMeta(key, store.RepoMeta{With: with}); err != nil {
+			return nil, fmt.Errorf("save preferences for %s: %w", res.Spec, err)
+		}
+	}
 
 	return res, nil
 }
 
-// linkBinary points BinDir/<name> at the installed binary.
-func (in *Installer) linkBinary(name string, res *Result) (bool, error) {
-	linkPath := filepath.Join(in.BinDir, name)
-
-	changed, err := link.Ensure(res.Binary, linkPath, in.Store.Owns, in.Force)
-	if err != nil {
-		return false, err
-	}
-	res.Link = linkPath
-
-	return changed, nil
+// assetChanged reports whether the release asset differs from the one recorded
+// at install time. It compares available digests and asset IDs as well as names.
+func assetChanged(m store.Meta, a registry.Asset) bool {
+	return !sameAsset(m.Asset, m.Digest, m.AssetID, a)
 }
 
-// assetChanged reports whether the release asset differs from the one recorded
-// at install time. It prefers the asset digest, then the asset id, and falls
-// back to the asset name.
-func assetChanged(m store.Meta, a registry.Asset) bool {
-	if m.Asset == "" {
-		return true
-	}
-	if m.Digest != "" && a.Digest != "" && m.Digest != a.Digest {
-		return true
-	}
-	if m.AssetID != 0 && a.ID != 0 && m.AssetID != a.ID {
-		return true
-	}
-
-	return m.Asset != a.Name
+func sameAsset(name, digest string, id int64, asset registry.Asset) bool {
+	return name != "" && name == asset.Name &&
+		(digest == "" || asset.Digest == "" || digest == asset.Digest) &&
+		(id == 0 || asset.ID == 0 || id == asset.ID)
 }

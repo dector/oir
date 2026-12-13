@@ -73,6 +73,22 @@ var excludedSuffixes = []string{
 // variantTokens are tolerated but deprioritised, so a plain build wins.
 var variantTokens = []string{"musl", "static", "gnu", "gnueabihf", "glibc", "debug", "nocgo", "baseline"}
 
+// PickCompanion requires a command-name prefix, not merely a platform match.
+func PickCompanion(assets []Asset, name string, p Platform) (Asset, error) {
+	prefix := normalize(name) + " "
+	var matching []Asset
+	for _, a := range assets {
+		if strings.HasPrefix(normalize(a.Name)+" ", prefix) {
+			matching = append(matching, a)
+		}
+	}
+	if len(matching) == 0 {
+		return Asset{}, fmt.Errorf("no release asset named for %q (available: %s)", name, assetNames(assets))
+	}
+
+	return Pick(matching, name, p)
+}
+
 // Pick chooses the best release asset for the given repo and platform.
 func Pick(assets []Asset, repo string, p Platform) (Asset, error) {
 	best, bestAsset := -1, Asset{}
