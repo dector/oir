@@ -18,7 +18,7 @@ func newUpdateCommand() *cli.Command {
 		Aliases:   []string{"up"},
 		Usage:     "Update selected installed tools (or all installed tools) to their latest releases",
 		UsageText: "oir update [flags] [tool ...]",
-		Flags: []cli.Flag{
+		Flags: append(installControlFlags(), []cli.Flag{
 			&cli.BoolFlag{
 				Name:  "no-verify",
 				Usage: "Skip checksum verification (unsafe)",
@@ -28,12 +28,17 @@ func newUpdateCommand() *cli.Command {
 				Usage: "Directory to symlink the binary into",
 				Value: defaultBinDir(),
 			},
-		},
+		}...),
 		Action: runUpdate,
 	}
 }
 
 func runUpdate(ctx context.Context, cmd *cli.Command) error {
+	args := cmd.Args().Slice()
+	if err := validateReplaceFlags(cmd, len(args)); err != nil {
+		return err
+	}
+
 	warnRootBinDir(cmd, os.Geteuid())
 
 	st, err := store.Default()
@@ -47,7 +52,6 @@ func runUpdate(ctx context.Context, cmd *cli.Command) error {
 	}
 
 	keys := uniqueKeys(installed)
-	args := cmd.Args().Slice()
 	if len(args) == 0 && len(keys) == 0 {
 		fmt.Fprintln(cmd.Writer, style.Muted("no tools installed"))
 

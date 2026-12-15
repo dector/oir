@@ -105,6 +105,12 @@ func (in *Installer) materializeCompanions(ctx context.Context, backend registry
 		if kept != nil {
 			if m, ok := (*kept)[name]; ok {
 				if companionCurrent(staging, m, asset) {
+					if in.Reinstall {
+						if err := in.refreshBinary(ctx, backend, rel, asset, staging, name, m.Binary); err != nil {
+							return nil, fmt.Errorf("reinstall companion %q: %w", name, err)
+						}
+						m.Asset, m.Digest, m.AssetID = asset.Name, asset.Digest, asset.ID
+					}
 					installed[name] = m
 					continue
 				}
@@ -129,6 +135,22 @@ func (in *Installer) materializeCompanions(ctx context.Context, backend registry
 	}
 
 	return &installed, nil
+}
+
+// refreshBinary replaces one binary in a staged copy without dropping other
+// files from the original bundle.
+func (in *Installer) refreshBinary(ctx context.Context, backend registry.Backend, rel *registry.Release, asset registry.Asset, staging, name, binRel string) error {
+	dir, err := os.MkdirTemp(staging, ".refresh-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	binary, err := in.materialize(ctx, backend, rel, asset, dir, name, false)
+	if err != nil {
+		return err
+	}
+	return os.Rename(filepath.Join(dir, filepath.FromSlash(binary)), filepath.Join(staging, filepath.FromSlash(binRel)))
 }
 
 func (in *Installer) materialize(ctx context.Context, backend registry.Backend, rel *registry.Release, asset registry.Asset, dir, name string, full bool) (string, error) {

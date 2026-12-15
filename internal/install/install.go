@@ -37,8 +37,12 @@ type Options struct {
 	OnlyBinary bool
 	// Clear removes the package files when switching to binary-only mode.
 	Clear bool
-	// Force replaces links oir already owns.
-	Force bool
+	// Reinstall refreshes files even when the release is already installed.
+	Reinstall bool
+	// Replace allows taking over unmanaged command paths.
+	Replace bool
+	// NoBackup disables backups for replaced command paths.
+	NoBackup bool
 	// With adds named companion binaries to the repo's saved preferences.
 	With   []string
 	Stdout io.Writer
@@ -55,7 +59,9 @@ type Installer struct {
 	Full       bool
 	OnlyBinary bool
 	Clear      bool
-	Force      bool
+	Reinstall  bool
+	Replace    bool
+	NoBackup   bool
 	With       []string
 	Stdout     io.Writer
 	Stderr     io.Writer
@@ -80,7 +86,9 @@ func New(opts Options) *Installer {
 		Full:       opts.Full,
 		OnlyBinary: opts.OnlyBinary,
 		Clear:      opts.Clear,
-		Force:      opts.Force,
+		Reinstall:  opts.Reinstall,
+		Replace:    opts.Replace,
+		NoBackup:   opts.NoBackup,
 		With:       opts.With,
 		Stdout:     stdout,
 		Stderr:     stderr,
@@ -132,11 +140,11 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	name := sp.Repo
 	linkPath := filepath.Join(in.BinDir, name)
 	// The command names are known before we resolve or unpack the release.
-	if err := link.Check("", linkPath, in.Store.Owns, in.Force); err != nil {
+	if err := link.Check("", linkPath, in.Store.Owns, in.Replace); err != nil {
 		return nil, err
 	}
 	for _, companion := range with {
-		if err := link.Check("", filepath.Join(in.BinDir, companion), in.Store.Owns, in.Force); err != nil {
+		if err := link.Check("", filepath.Join(in.BinDir, companion), in.Store.Owns, in.Replace); err != nil {
 			return nil, err
 		}
 	}
@@ -183,7 +191,7 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	hasInstall := in.Store.Has(key, version)
 	companionsCurrent := companionsMatch(dir, companions, meta.Companions)
 	prefsChanged := !slices.Equal(with, prefs.With)
-	if in.OnlyBinary && hasInstall && companionsCurrent {
+	if in.OnlyBinary && hasInstall && companionsCurrent && !in.Reinstall {
 		if err := in.switchToBinary(key, name, meta, hasMeta, res); err != nil {
 			return nil, err
 		}
@@ -191,7 +199,7 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		return in.finish(key, with, prefsChanged, res, meta.Companions)
 	}
 
-	if hasInstall && !in.Force {
+	if hasInstall && !in.Reinstall {
 		if hasMeta && !assetChanged(meta, asset) && meta.Binary != "" && meta.Full == full && companionsCurrent {
 			fmt.Fprintf(in.Stdout, "%s %s %s, already installed\n", style.Muted("skipping"), style.Name(sp.String()), version)
 			res.Binary = filepath.Join(dir, filepath.FromSlash(meta.Binary))
@@ -239,6 +247,11 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		}
 		binRel = meta.Binary
 		kept = meta.Companions
+		if in.Reinstall {
+			if err := in.refreshBinary(ctx, backend, rel, asset, staging, name, binRel); err != nil {
+				return nil, err
+			}
+		}
 	} else {
 		binRel, err = in.materialize(ctx, backend, rel, asset, staging, name, full)
 		if err != nil {
@@ -264,7 +277,7 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	res.Binary = filepath.Join(dir, filepath.FromSlash(binRel))
 	// A link may have changed since the preflight check.
 	for _, binary := range in.linksFor(res, installed) {
-		if err := link.Check(binary.Binary, binary.Link, in.Store.Owns, in.Force); err != nil {
+		if err := link.Check(binary.Binary, binary.Link, in.Store.Owns, in.Replace); err != nil {
 			return nil, err
 		}
 	}
@@ -334,7 +347,7 @@ func (in *Installer) linksFor(res *Result, companions *store.Companions) []Binar
 func (in *Installer) finish(key string, with []string, prefsChanged bool, res *Result, companions *store.Companions) (*Result, error) {
 	links := in.linksFor(res, companions)
 	for _, binary := range links {
-		changed, err := link.Ensure(binary.Binary, binary.Link, in.Store.Owns, in.Force)
+		changed, err := link.Ensure(binary.Binary, binary.Link, in.Store.Owns, in.Replace, in.NoBackup)
 		if err != nil {
 			return nil, err
 		}

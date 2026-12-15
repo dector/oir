@@ -30,7 +30,7 @@ func TestEnsureCreatesLink(t *testing.T) {
 	target := filepath.Join(root, "installs", "ror", "latest", "ror")
 	linkPath := filepath.Join(t.TempDir(), "bin", "ror")
 
-	changed, err := Ensure(target, linkPath, owned, false)
+	changed, err := Ensure(target, linkPath, owned, false, false)
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
@@ -52,11 +52,11 @@ func TestEnsureIsIdempotent(t *testing.T) {
 	target := filepath.Join(root, "installs", "ror", "latest", "ror")
 	linkPath := filepath.Join(t.TempDir(), "bin", "ror")
 
-	if _, err := Ensure(target, linkPath, owned, false); err != nil {
+	if _, err := Ensure(target, linkPath, owned, false, false); err != nil {
 		t.Fatal(err)
 	}
 
-	changed, err := Ensure(target, linkPath, owned, false)
+	changed, err := Ensure(target, linkPath, owned, false, false)
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestEnsureRefusesForeignLink(t *testing.T) {
 	}
 
 	target := filepath.Join(root, "installs", "ror", "latest", "ror")
-	if _, err := Ensure(target, linkPath, owned, false); err == nil {
+	if _, err := Ensure(target, linkPath, owned, false, false); err == nil {
 		t.Fatal("expected refusal for a foreign symlink")
 	}
 
@@ -95,7 +95,7 @@ func TestEnsureRefusesRegularFile(t *testing.T) {
 	}
 
 	target := filepath.Join(root, "installs", "ror", "latest", "ror")
-	if _, err := Ensure(target, linkPath, owned, false); err == nil {
+	if _, err := Ensure(target, linkPath, owned, false, false); err == nil {
 		t.Fatal("expected refusal for a regular file")
 	}
 
@@ -108,7 +108,7 @@ func TestEnsureRefusesRegularFile(t *testing.T) {
 	}
 }
 
-func TestEnsureForceOverrides(t *testing.T) {
+func TestEnsureReplaceOverrides(t *testing.T) {
 	root, owned := setup(t)
 	binDir := t.TempDir()
 	linkPath := filepath.Join(binDir, "ror")
@@ -118,8 +118,8 @@ func TestEnsureForceOverrides(t *testing.T) {
 	}
 
 	target := filepath.Join(root, "installs", "ror", "latest", "ror")
-	if _, err := Ensure(target, linkPath, owned, true); err != nil {
-		t.Fatalf("Ensure with force: %v", err)
+	if _, err := Ensure(target, linkPath, owned, true, false); err != nil {
+		t.Fatalf("Ensure with replace: %v", err)
 	}
 
 	got, err := os.Readlink(linkPath)
@@ -142,7 +142,7 @@ func TestEnsureReplacesOirOwnedLink(t *testing.T) {
 	}
 
 	target := filepath.Join(root, "installs", "ror", "v2", "ror")
-	changed, err := Ensure(target, linkPath, owned, false)
+	changed, err := Ensure(target, linkPath, owned, false, false)
 	if err != nil {
 		t.Fatalf("Ensure: %v", err)
 	}

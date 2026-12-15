@@ -22,13 +22,8 @@ func newInstallCommand() *cli.Command {
 		Aliases:   []string{"i"},
 		Usage:     "Install a full release bundle (use --exe-only for just the binary)",
 		ArgsUsage: "gh:<owner>/<repo> | <alias>",
-		Flags: []cli.Flag{
+		Flags: append(installControlFlags(), []cli.Flag{
 			&cli.BoolFlag{Name: "refresh", Aliases: []string{"r"}, Usage: "Refresh all registries before installing (abort on any failure)"},
-			&cli.BoolFlag{
-				Name:    "force",
-				Aliases: []string{"f"},
-				Usage:   "Reinstall and replace links that oir already owns",
-			},
 			&cli.BoolFlag{
 				Name:  "no-verify",
 				Usage: "Skip checksum verification (unsafe)",
@@ -55,9 +50,27 @@ func newInstallCommand() *cli.Command {
 				Usage: "Directory to symlink the binaries into",
 				Value: defaultBinDir(),
 			},
-		},
+		}...),
 		Action: runInstall,
 	}
+}
+
+func installControlFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.BoolFlag{Name: "reinstall", Usage: "Reinstall even if the release is already installed"},
+		&cli.BoolFlag{Name: "replace", Usage: "Replace existing files or unmanaged symlinks, with backups (one source only)"},
+		&cli.BoolFlag{Name: "no-backup", Usage: "Skip the backup when using --replace"},
+	}
+}
+
+func validateReplaceFlags(cmd *cli.Command, sources int) error {
+	if cmd.Bool("no-backup") && !cmd.Bool("replace") {
+		return fmt.Errorf("--no-backup requires --replace")
+	}
+	if cmd.Bool("replace") && sources != 1 {
+		return fmt.Errorf("--replace requires exactly one explicit tool")
+	}
+	return nil
 }
 
 func runInstall(ctx context.Context, cmd *cli.Command) error {
@@ -67,6 +80,9 @@ func runInstall(ctx context.Context, cmd *cli.Command) error {
 	}
 	if len(args) > 1 {
 		return fmt.Errorf("expected a single tool spec, got %d arguments", len(args))
+	}
+	if err := validateReplaceFlags(cmd, len(args)); err != nil {
+		return err
 	}
 	if cmd.Bool("full") && cmd.Bool("exe-only") {
 		return fmt.Errorf("--full and --exe-only are mutually exclusive")
@@ -188,7 +204,9 @@ func newInstaller(cmd *cli.Command) (*install.Installer, error) {
 		Full:       cmd.Bool("full"),
 		OnlyBinary: cmd.Bool("exe-only"),
 		Clear:      cmd.Bool("clear"),
-		Force:      cmd.Bool("force"),
+		Reinstall:  cmd.Bool("reinstall"),
+		Replace:    cmd.Bool("replace"),
+		NoBackup:   cmd.Bool("no-backup"),
 		With:       cmd.StringSlice("with"),
 		Stdout:     cmd.Writer,
 		Stderr:     cmd.ErrWriter,

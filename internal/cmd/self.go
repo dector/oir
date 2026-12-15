@@ -9,6 +9,7 @@ import (
 
 	"github.com/dector/oir/internal/gh"
 	"github.com/dector/oir/internal/install"
+	"github.com/dector/oir/internal/link"
 	"github.com/dector/oir/internal/registry"
 	"github.com/dector/oir/internal/spec"
 	"github.com/dector/oir/internal/store"
@@ -24,7 +25,8 @@ func newSelfCommand() *cli.Command {
 			Name:      "update",
 			Aliases:   []string{"up"},
 			Usage:     "Update only Oir to its latest release",
-			UsageText: "oir self update",
+			UsageText: "oir self update [flags]",
+			Flags:     installControlFlags(),
 			Action:    runSelfUpdate,
 		}},
 	}
@@ -33,6 +35,9 @@ func newSelfCommand() *cli.Command {
 func runSelfUpdate(ctx context.Context, cmd *cli.Command) error {
 	if cmd.Args().Len() != 0 {
 		return fmt.Errorf("oir self update does not take arguments")
+	}
+	if err := validateReplaceFlags(cmd, 1); err != nil {
+		return err
 	}
 	executable, err := os.Executable()
 	if err != nil {
@@ -102,6 +107,11 @@ func updateSelf(ctx context.Context, cmd *cli.Command, backend registry.Backend,
 	if err != nil || !os.SameFile(info, current) {
 		return fmt.Errorf("oir executable changed during update: %s", target)
 	}
+	if cmd.Bool("replace") && !cmd.Bool("no-backup") {
+		if err := link.Backup(target); err != nil {
+			return err
+		}
+	}
 	if err := os.Rename(binary, target); err != nil {
 		return fmt.Errorf("replace oir executable: %w", err)
 	}
@@ -149,12 +159,15 @@ func updateManagedSelf(ctx context.Context, cmd *cli.Command, backend registry.B
 		return fmt.Errorf("run oir self update through the oir symlink in your bin directory")
 	}
 	in := install.New(install.Options{
-		Backends: registry.Backends{string(sp.Backend): backend},
-		StoreDir: root,
-		BinDir:   filepath.Dir(path),
-		Platform: platform,
-		Stdout:   cmd.Writer,
-		Stderr:   cmd.ErrWriter,
+		Backends:  registry.Backends{string(sp.Backend): backend},
+		StoreDir:  root,
+		BinDir:    filepath.Dir(path),
+		Platform:  platform,
+		Reinstall: cmd.Bool("reinstall"),
+		Replace:   cmd.Bool("replace"),
+		NoBackup:  cmd.Bool("no-backup"),
+		Stdout:    cmd.Writer,
+		Stderr:    cmd.ErrWriter,
 	})
 	res, err := in.Run(ctx, sp)
 	if err != nil {
