@@ -2,10 +2,14 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/dector/oir/internal/gh"
 	"github.com/dector/oir/internal/install"
@@ -14,6 +18,7 @@ import (
 	"github.com/dector/oir/internal/spec"
 	"github.com/dector/oir/internal/store"
 	"github.com/dector/oir/internal/style"
+	"github.com/dector/oir/internal/version"
 	"github.com/urfave/cli/v3"
 )
 
@@ -26,8 +31,11 @@ func newSelfCommand() *cli.Command {
 			Aliases:   []string{"up"},
 			Usage:     "Update only Oir to its latest release",
 			UsageText: "oir self update [flags]",
-			Flags:     installControlFlags(),
-			Action:    runSelfUpdate,
+			Flags: append(installControlFlags(), &cli.BoolFlag{
+				Name:  "wait-for",
+				Usage: "Check for a new release every minute for up to 25 minutes",
+			}),
+			Action: runSelfUpdate,
 		}},
 	}
 }
@@ -74,9 +82,9 @@ func updateSelf(ctx context.Context, cmd *cli.Command, backend registry.Backend,
 		return fmt.Errorf("refusing to replace non-regular executable %s", target)
 	}
 
-	release, err := backend.Resolve(ctx, sp.Owner, sp.Repo, "")
-	if err != nil {
-		return fmt.Errorf("resolve latest oir release: %w", err)
+	release, err := resolveSelfRelease(ctx, cmd, backend, sp, platform)
+	if err != nil || release == nil {
+		return err
 	}
 	asset, err := registry.Pick(release.Assets, sp.Repo, platform)
 	if err != nil {
@@ -123,6 +131,83 @@ func updateSelf(ctx context.Context, cmd *cli.Command, backend registry.Backend,
 	return nil
 }
 
+func resolveSelfRelease(ctx context.Context, cmd *cli.Command, backend registry.Backend, sp spec.Spec, platform registry.Platform) (*registry.Release, error) {
+	if !cmd.Bool("wait-for") {
+		release, err := backend.Resolve(ctx, sp.Owner, sp.Repo, "")
+		if err != nil {
+			return nil, fmt.Errorf("resolve latest oir release: %w", err)
+		}
+		return release, nil
+	}
+
+	release, err := waitForSelfRelease(ctx, cmd, backend, sp, platform)
+	if err == nil && release == nil {
+		fmt.Fprintln(cmd.Writer, "No new Oir release found after 25 minutes.")
+	}
+	return release, err
+}
+
+func waitForSelfRelease(ctx context.Context, cmd *cli.Command, backend registry.Backend, sp spec.Spec, platform registry.Platform) (*registry.Release, error) {
+	// The rolling latest tag is reused, but the release workflow puts the
+	// first seven characters of the build commit in the archive name.
+	const commitLength = 7
+	commit := version.Commit
+	if len(commit) < commitLength {
+		return nil, fmt.Errorf("--wait-for requires a build with a known commit")
+	}
+	commit = strings.ToLower(commit[:commitLength])
+	if _, err := strconv.ParseUint(commit, 16, 32); err != nil {
+		return nil, fmt.Errorf("--wait-for requires a build with a known commit")
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 25*time.Minute)
+	defer cancel()
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	printedDot := false
+	defer func() {
+		if printedDot {
+			fmt.Fprintln(cmd.ErrWriter)
+		}
+	}()
+
+	for waitCtx.Err() == nil {
+		release, err := backend.Resolve(waitCtx, sp.Owner, sp.Repo, "")
+		if waitCtx.Err() != nil {
+			break
+		}
+		if err != nil && !errors.Is(err, registry.ErrNoReleases) {
+			return nil, fmt.Errorf("resolve latest oir release: %w", err)
+		}
+		// GitHub can briefly have no release (or no assets) while latest is replaced.
+		if err == nil && len(release.Assets) > 0 {
+			asset, err := registry.Pick(release.Assets, sp.Repo, platform)
+			if err != nil {
+				return nil, err
+			}
+			name, archive := strings.CutSuffix(asset.Name, ".tar.gz")
+			sha, hasPrefix := strings.CutPrefix(name, sp.Repo+"-"+platform.OS+"-"+platform.Arch+"-")
+			if _, err := strconv.ParseUint(sha, 16, 32); !archive || !hasPrefix || len(sha) != commitLength || err != nil {
+				return nil, fmt.Errorf("cannot identify the build commit from release asset %q", asset.Name)
+			}
+			if !strings.EqualFold(sha, commit) {
+				return release, nil
+			}
+		}
+
+		select {
+		case <-waitCtx.Done():
+		case <-ticker.C:
+			if waitCtx.Err() == nil {
+				fmt.Fprint(cmd.ErrWriter, "·")
+				printedDot = true
+			}
+		}
+	}
+	// Only the polling deadline is a successful no-op. Propagate caller cancellation.
+	return nil, ctx.Err()
+}
+
 // A store-managed executable must be updated through the installer so
 // the release metadata and the launch symlink stay in sync.
 func selfStoreRoot(target string) string {
@@ -162,6 +247,13 @@ func updateManagedSelf(ctx context.Context, cmd *cli.Command, backend registry.B
 	if err != nil || resolved != target || info.Mode()&os.ModeSymlink == 0 || filepath.Base(path) != sp.Repo {
 		return fmt.Errorf("run oir self update through the oir symlink in your bin directory")
 	}
+	if cmd.Bool("wait-for") {
+		release, err := resolveSelfRelease(ctx, cmd, backend, sp, platform)
+		if err != nil || release == nil {
+			return err
+		}
+		backend = resolvedSelfBackend{Backend: backend, release: release}
+	}
 	in := install.New(install.Options{
 		Backends:  registry.Backends{string(sp.Backend): backend},
 		StoreDir:  root,
@@ -181,4 +273,14 @@ func updateManagedSelf(ctx context.Context, cmd *cli.Command, backend registry.B
 		fmt.Fprintf(cmd.Writer, "%s oir to %s\n", style.Success("updated"), res.Version)
 	}
 	return nil
+}
+
+// Pass the release found by polling to the installer without resolving latest again.
+type resolvedSelfBackend struct {
+	registry.Backend
+	release *registry.Release
+}
+
+func (b resolvedSelfBackend) Resolve(context.Context, string, string, string) (*registry.Release, error) {
+	return b.release, nil
 }
