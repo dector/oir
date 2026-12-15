@@ -43,7 +43,11 @@ func runSelfUpdate(ctx context.Context, cmd *cli.Command) error {
 	if err != nil {
 		return fmt.Errorf("locate the running oir executable: %w", err)
 	}
-	return updateSelf(ctx, cmd, gh.New(), executable, os.Args[0])
+	github, err := gh.New()
+	if err != nil {
+		return err
+	}
+	return updateSelf(ctx, cmd, github, executable, os.Args[0])
 }
 
 func updateSelf(ctx context.Context, cmd *cli.Command, backend registry.Backend, executable, invokedAs string) error {

@@ -35,6 +35,7 @@ func New() *cli.Command {
 			newAliasCommand(),
 			newSearchCommand(),
 			newRefreshCommand(),
+			newSetupCommand(),
 			newVersionCommand(),
 		},
 	}

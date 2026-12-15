@@ -37,19 +37,32 @@ type Client struct {
 	HTTP      *http.Client
 }
 
-// New builds a client, picking up GITHUB_TOKEN or GH_TOKEN if present.
-func New() *Client {
-	token := os.Getenv("GITHUB_TOKEN")
-	if token == "" {
-		token = os.Getenv("GH_TOKEN")
+// New builds a client with the token from the environment or user settings.
+func New() (*Client, error) {
+	token, err := configuredToken()
+	if err != nil {
+		return nil, err
 	}
 
 	return &Client{
 		BaseURL:   DefaultBaseURL,
 		Token:     token,
 		UserAgent: "oir/" + version.Version,
-		HTTP:      &http.Client{},
+		HTTP:      &http.Client{CheckRedirect: checkRedirect},
+	}, nil
+}
+
+func checkRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("stopped after 10 redirects")
 	}
+	// net/http can forward credentials to subdomains. Keep ours on the
+	// original API origin, and never forward them on a scheme downgrade.
+	origin := via[0].URL
+	if req.URL.Scheme != origin.Scheme || req.URL.Host != origin.Host {
+		req.Header.Del("Authorization")
+	}
+	return nil
 }
 
 // Resolve returns the release for version, or the latest release when version
@@ -345,6 +358,9 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 		return err
 	}
 	c.setHeaders(req, "application/vnd.github+json")
+	if c.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Token)
+	}
 
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
@@ -365,9 +381,6 @@ func (c *Client) setHeaders(req *http.Request, accept string) {
 	if c.UserAgent != "" {
 		req.Header.Set("User-Agent", c.UserAgent)
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
 }
 
 func (c *Client) apiError(resp *http.Response) error {
@@ -378,7 +391,7 @@ func (c *Client) apiError(resp *http.Response) error {
 	}
 	if resp.StatusCode == http.StatusForbidden && resp.Header.Get("X-RateLimit-Remaining") == "0" {
 		reset := resp.Header.Get("X-RateLimit-Reset")
-		hint := "set GITHUB_TOKEN to raise the limit"
+		hint := "run oir +setup github or set GITHUB_TOKEN to raise the limit"
 		if ts, err := strconv.ParseInt(reset, 10, 64); err == nil {
 			hint = fmt.Sprintf("rate limit resets at %s; %s",
 				time.Unix(ts, 0).Format(time.RFC3339), hint)

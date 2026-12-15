@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/dector/oir/internal/config"
 	"github.com/dector/oir/internal/spec"
 )
 
@@ -33,19 +34,11 @@ var keyRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 // DefaultPath returns the alias file path: $OIR_CONFIG_DIR/aliases,
 // $XDG_CONFIG_HOME/oir/aliases or ~/.config/oir/aliases.
 func DefaultPath() (string, error) {
-	if dir := os.Getenv("OIR_CONFIG_DIR"); dir != "" {
-		return filepath.Join(dir, "aliases"), nil
-	}
-	if dir := os.Getenv("XDG_CONFIG_HOME"); dir != "" {
-		return filepath.Join(dir, "oir", "aliases"), nil
-	}
-
-	home, err := os.UserHomeDir()
+	dir, err := config.Dir()
 	if err != nil {
 		return "", err
 	}
-
-	return filepath.Join(home, ".config", "oir", "aliases"), nil
+	return filepath.Join(dir, "aliases"), nil
 }
 
 // Open returns a File for the given path. The file is created on first write.

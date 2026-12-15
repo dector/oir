@@ -181,12 +181,6 @@ var installResolved = func(ctx context.Context, cmd *cli.Command, sp spec.Spec) 
 	return in.Run(ctx, sp)
 }
 
-func newBackends() registry.Backends {
-	return registry.Backends{
-		string(spec.BackendGitHub): gh.New(),
-	}
-}
-
 // newInstaller builds an installer from the shared command flags. The store
 // root is resolved here and passed as an option; nothing downstream chooses it.
 func newInstaller(cmd *cli.Command) (*install.Installer, error) {
@@ -194,9 +188,13 @@ func newInstaller(cmd *cli.Command) (*install.Installer, error) {
 	if err != nil {
 		return nil, err
 	}
+	github, err := gh.New()
+	if err != nil {
+		return nil, err
+	}
 
 	return install.New(install.Options{
-		Backends:   newBackends(),
+		Backends:   registry.Backends{string(spec.BackendGitHub): github},
 		StoreDir:   storeDir,
 		BinDir:     cmd.String("bin"),
 		Platform:   registry.CurrentPlatform(),
