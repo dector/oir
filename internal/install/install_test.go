@@ -103,11 +103,12 @@ func sha256Of(b []byte) string {
 
 // fakeGitHub serves a release plus its asset.
 type fakeGitHub struct {
-	downloads atomic.Int32
-	archive   []byte
-	digest    string // digest reported in the API, empty to omit
-	checksums bool   // publish a checksums.txt asset instead of a digest
-	corrupt   bool   // serve bytes that do not match the digest
+	downloads  atomic.Int32
+	archive    []byte
+	digest     string // digest reported in the API, empty to omit
+	checksums  bool   // publish a checksums.txt asset instead of a digest
+	corrupt    bool   // serve bytes that do not match the digest
+	onDownload func()
 }
 
 func (f *fakeGitHub) writeRelease(w http.ResponseWriter, r *http.Request, tag string) {
@@ -156,6 +157,9 @@ func (f *fakeGitHub) start(t *testing.T) *httptest.Server {
 
 	mux.HandleFunc("/assets/"+assetName, func(w http.ResponseWriter, r *http.Request) {
 		f.downloads.Add(1)
+		if f.onDownload != nil {
+			f.onDownload()
+		}
 		if f.corrupt {
 			_, _ = w.Write([]byte("tampered"))
 			return
@@ -221,6 +225,64 @@ func TestRunInstallsAndLinks(t *testing.T) {
 	}
 	if link != res.Binary {
 		t.Errorf("link = %q, want %q", link, res.Binary)
+	}
+}
+
+func TestRunChecksLinkConflictsBeforeDownload(t *testing.T) {
+	for _, name := range []string{"tool", "helper"} {
+		t.Run(name, func(t *testing.T) {
+			archive := makeArchive(t, "binary")
+			f := &fakeGitHub{archive: archive, digest: "sha256:" + sha256Of(archive)}
+			in := newInstaller(t, f, t.TempDir(), t.TempDir())
+			linkPath := filepath.Join(in.BinDir, name)
+			if name == "tool" {
+				if err := os.WriteFile(linkPath, []byte("unmanaged"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				in.With = []string{name}
+				if err := os.Symlink(filepath.Join(t.TempDir(), name), linkPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			sp := spec.Spec{Backend: spec.BackendGitHub, Owner: "o", Repo: "tool"}
+			if _, err := in.Run(context.Background(), sp); err == nil || !strings.Contains(err.Error(), "refusing to replace "+linkPath) {
+				t.Fatalf("Run error = %v, want refusal for %s", err, linkPath)
+			}
+			if got := f.downloads.Load(); got != 0 {
+				t.Errorf("downloads = %d, want 0", got)
+			}
+		})
+	}
+}
+
+func TestRunRechecksLinkConflictAfterDownload(t *testing.T) {
+	archive := makeArchive(t, "binary")
+	binDir := t.TempDir()
+	linkPath := filepath.Join(binDir, "tool")
+	f := &fakeGitHub{
+		archive: archive,
+		digest:  "sha256:" + sha256Of(archive),
+		onDownload: func() {
+			if err := os.WriteFile(linkPath, []byte("unmanaged"), 0o755); err != nil {
+				t.Error(err)
+			}
+		},
+	}
+	in := newInstaller(t, f, t.TempDir(), binDir)
+	sp := spec.Spec{Backend: spec.BackendGitHub, Owner: "o", Repo: "tool"}
+	if _, err := in.Run(context.Background(), sp); err == nil || !strings.Contains(err.Error(), "refusing to replace "+linkPath) {
+		t.Fatalf("Run error = %v, want refusal for %s", err, linkPath)
+	}
+	if got := f.downloads.Load(); got != 1 {
+		t.Errorf("downloads = %d, want 1", got)
+	}
+	if body, err := os.ReadFile(linkPath); err != nil || string(body) != "unmanaged" {
+		t.Errorf("conflicting file changed: content = %q, err = %v", body, err)
+	}
+	if in.Store.Has(sp.Key(), "latest") {
+		t.Error("staged install was adopted despite the link conflict")
 	}
 }
 

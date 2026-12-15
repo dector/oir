@@ -47,6 +47,7 @@ func Ensure(target, linkPath string, owned func(string) bool, force bool) (bool,
 }
 
 // Check reports whether Ensure would refuse to replace an existing path.
+// Pass an empty target to check ownership before the target is known.
 func Check(target, linkPath string, owned func(string) bool, force bool) error {
 	_, err := checkExisting(linkPath, target, owned, force)
 
@@ -80,7 +81,7 @@ func checkExisting(linkPath, target string, owned func(string) bool, force bool)
 	}
 	current = filepath.Clean(current)
 
-	if current == filepath.Clean(target) {
+	if target != "" && current == filepath.Clean(target) {
 		return true, nil
 	}
 	if !owned(current) && !force {

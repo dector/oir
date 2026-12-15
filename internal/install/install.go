@@ -129,20 +129,31 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		return nil, err
 	}
 
+	name := sp.Repo
+	linkPath := filepath.Join(in.BinDir, name)
+	// The command names are known before we resolve or unpack the release.
+	if err := link.Check("", linkPath, in.Store.Owns, in.Force); err != nil {
+		return nil, err
+	}
+	for _, companion := range with {
+		if err := link.Check("", filepath.Join(in.BinDir, companion), in.Store.Owns, in.Force); err != nil {
+			return nil, err
+		}
+	}
+
 	rel, err := backend.Resolve(ctx, sp.Owner, sp.Repo, sp.Version)
 	if err != nil {
 		return nil, fmt.Errorf("resolve %s: %w", sp, err)
 	}
 
 	version := rel.Tag
-	name := sp.Repo
 	dir := in.Store.Dir(key, version)
 
 	res := &Result{
 		Spec:    sp,
 		Version: version,
 		Binary:  in.Store.BinaryPath(key, version, name),
-		Link:    filepath.Join(in.BinDir, name),
+		Link:    linkPath,
 	}
 
 	asset, err := registry.Pick(rel.Assets, sp.Repo, in.Platform)
@@ -251,11 +262,10 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 	}
 
 	res.Binary = filepath.Join(dir, filepath.FromSlash(binRel))
-	if installed != nil {
-		for _, binary := range in.linksFor(res, installed) {
-			if err := link.Check(binary.Binary, binary.Link, in.Store.Owns, in.Force); err != nil {
-				return nil, err
-			}
+	// A link may have changed since the preflight check.
+	for _, binary := range in.linksFor(res, installed) {
+		if err := link.Check(binary.Binary, binary.Link, in.Store.Owns, in.Force); err != nil {
+			return nil, err
 		}
 	}
 	if err := in.Store.Adopt(key, version, staging); err != nil {
