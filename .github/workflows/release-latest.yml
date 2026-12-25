@@ -24,28 +24,32 @@ jobs:
       - name: Test
         run: go test ./...
 
-      - name: Build linux amd64 binary
+      - name: Build release archives
+        shell: bash
         run: |
           SHORT_SHA="${GITHUB_SHA::7}"
-          ASSET="oir-linux-amd64-${SHORT_SHA}.tar.gz"
           COMMIT_TIME="$(git log -1 --format=%cI)"
-
-          echo "ASSET=${ASSET}" >> "$GITHUB_ENV"
 
           LDFLAGS="-s -w \
             -X 'github.com/dector/oir/internal/version.Version=latest' \
             -X 'github.com/dector/oir/internal/version.Commit=${GITHUB_SHA}' \
             -X 'github.com/dector/oir/internal/version.Date=${COMMIT_TIME}'"
 
-          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
-            go build -trimpath -ldflags "$LDFLAGS" -o ./oir ./cmd/cli
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            asset="oir-${os}-${arch}-${SHORT_SHA}.tar.gz"
 
-          # Reproducible archive: fixed mtime, owner/group and entry order.
-          # The same commit then always yields the same bytes (and checksum).
-          tar --sort=name \
-              --mtime='@0' \
-              --owner=0 --group=0 --numeric-owner \
-              -cf - oir | gzip -n > "${ASSET}"
+            GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
+              go build -trimpath -ldflags "$LDFLAGS" -o dist/oir ./cmd/cli
+
+            # Reproducible archive: fixed mtime, owner/group and entry order.
+            tar --sort=name \
+                --mtime='@0' \
+                --owner=0 --group=0 --numeric-owner \
+                -C dist -cf - oir | gzip -n > "dist/${asset}"
+          done
 
       - name: Replace latest release
         env:
@@ -56,7 +60,7 @@ jobs:
             gh release delete latest --cleanup-tag --yes
           fi
 
-          gh release create latest "${ASSET}" \
+          gh release create latest dist/oir-*.tar.gz \
             --title "latest" \
             --notes "Automated build from ${GITHUB_SHA}" \
             --latest
