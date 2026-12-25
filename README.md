@@ -5,7 +5,7 @@
 ### Install latest `oir` snapshot
 
 ```sh
-curl -fsSL https://github.com/dector/oir/releases/download/latest/install.sh | bash
+curl -fsSL dector.space/install/oir | bash
 ```
 
 ### Update `oir`
