@@ -37,8 +37,10 @@ type Asset struct {
 
 // Release is a published version of a tool.
 type Release struct {
-	Tag    string
-	Assets []Asset
+	Tag          string
+	Assets       []Asset
+	Primary      *Asset // set when the backend has already selected the platform artifact
+	RequiresFull bool
 }
 
 // MaterializeRequest describes one artifact to install into an assigned folder.

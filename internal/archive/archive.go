@@ -11,6 +11,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/ulikunitz/xz"
 )
 
 // ErrUnsupportedFormat is returned for archives oir cannot extract.
@@ -18,7 +20,7 @@ var ErrUnsupportedFormat = errors.New("unsupported archive format")
 
 // Extract unpacks the archive at src into destDir.
 //
-// It supports .tar.gz/.tgz and .zip, detected from the file content rather
+// It supports .tar.gz/.tgz, .tar.xz and .zip, detected from the file content rather
 // than the file name. Paths that escape destDir and symlinks are rejected.
 func Extract(src, destDir string) error {
 	kind, err := sniff(src)
@@ -31,8 +33,8 @@ func Extract(src, destDir string) error {
 	}
 
 	switch kind {
-	case kindTarGz:
-		return extractTarGz(src, destDir)
+	case kindTarGz, kindTarXz:
+		return extractCompressedTar(src, destDir, kind)
 	case kindZip:
 		return extractZip(src, destDir)
 	default:
@@ -126,6 +128,7 @@ const (
 	kindUnknown kind = iota
 	kindTarGz
 	kindZip
+	kindTarXz
 )
 
 func sniff(src string) (kind, error) {
@@ -135,7 +138,7 @@ func sniff(src string) (kind, error) {
 	}
 	defer f.Close()
 
-	var magic [4]byte
+	var magic [6]byte
 	n, err := io.ReadFull(f, magic[:])
 	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return kindUnknown, err
@@ -149,25 +152,37 @@ func sniff(src string) (kind, error) {
 		return kindTarGz, nil
 	case magic[0] == 'P' && magic[1] == 'K' && magic[2] == 0x03 && magic[3] == 0x04:
 		return kindZip, nil
+	case n == len(magic) && string(magic[:]) == "\xfd7zXZ\x00":
+		return kindTarXz, nil
 	default:
 		return kindUnknown, ErrUnsupportedFormat
 	}
 }
 
-func extractTarGz(src, destDir string) error {
+func extractCompressedTar(src, destDir string, kind kind) error {
 	f, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
 
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return err
+	var r io.Reader
+	if kind == kindTarXz {
+		// Bound the dictionary size requested by the compressed stream.
+		r, err = (xz.ReaderConfig{DictCap: 64 << 20}).NewReader(f)
+		if err != nil {
+			return err
+		}
+	} else {
+		gz, err := gzip.NewReader(f)
+		if err != nil {
+			return err
+		}
+		defer gz.Close()
+		r = gz
 	}
-	defer gz.Close()
 
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(r)
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

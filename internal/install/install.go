@@ -164,9 +164,18 @@ func (in *Installer) Run(ctx context.Context, sp spec.Spec) (*Result, error) {
 		Link:    linkPath,
 	}
 
-	asset, err := registry.Pick(rel.Assets, sp.Repo, in.Platform)
-	if err != nil {
-		return nil, err
+	if rel.RequiresFull && in.OnlyBinary {
+		return nil, fmt.Errorf("%s requires the full bundle; --exe-only is not supported", sp)
+	}
+
+	var asset registry.Asset
+	if rel.Primary != nil {
+		asset = *rel.Primary
+	} else {
+		asset, err = registry.Pick(rel.Assets, sp.Repo, in.Platform)
+		if err != nil {
+			return nil, err
+		}
 	}
 	res.Asset = asset.Name
 	companions, err := pickCompanions(rel.Assets, asset, with, in.Platform)

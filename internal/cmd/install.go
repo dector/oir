@@ -13,6 +13,7 @@ import (
 	"github.com/dector/oir/internal/spec"
 	"github.com/dector/oir/internal/store"
 	"github.com/dector/oir/internal/style"
+	"github.com/dector/oir/internal/vendorrelease"
 	"github.com/urfave/cli/v3"
 )
 
@@ -21,7 +22,7 @@ func newInstallCommand() *cli.Command {
 		Name:      "install",
 		Aliases:   []string{"i"},
 		Usage:     "Install a full release bundle (use --exe-only for just the binary)",
-		ArgsUsage: "gh:<owner>/<repo> | <alias>",
+		ArgsUsage: "gh:<owner>/<repo> | vendor:<name> | <alias>",
 		Flags: append(installControlFlags(), []cli.Flag{
 			&cli.BoolFlag{Name: "refresh", Aliases: []string{"r"}, Usage: "Refresh all registries before installing (abort on any failure)"},
 			&cli.BoolFlag{
@@ -100,9 +101,14 @@ func runInstall(ctx context.Context, cmd *cli.Command) error {
 
 	sp := resolved.Spec
 	fmt.Fprintf(cmd.Writer, "resolving %s", style.Name(sp.String()))
-	if resolved.Source == "user" {
+	switch resolved.Source {
+	case "user":
 		fmt.Fprint(cmd.Writer, " (user alias)")
-	} else if resolved.Source != "" {
+	case catalog.BundledSource:
+		fmt.Fprint(cmd.Writer, " (bundled alias)")
+	case "":
+		// Explicit specs bypass alias resolution.
+	default:
 		fmt.Fprintf(cmd.Writer, " (registry: %s)", resolved.Source)
 	}
 	fmt.Fprintln(cmd.Writer)
@@ -178,6 +184,19 @@ var installResolved = func(ctx context.Context, cmd *cli.Command, sp spec.Spec) 
 	if err != nil {
 		return nil, err
 	}
+	var backend registry.Backend
+	switch sp.Backend {
+	case spec.BackendGitHub:
+		backend, err = gh.New()
+		if err != nil {
+			return nil, err
+		}
+	case spec.BackendVendor:
+		backend = vendorrelease.New(in.Platform)
+	default:
+		return nil, fmt.Errorf("unknown registry backend %q", sp.Backend)
+	}
+	in.Backends = registry.Backends{string(sp.Backend): backend}
 	return in.Run(ctx, sp)
 }
 
@@ -188,13 +207,7 @@ func newInstaller(cmd *cli.Command) (*install.Installer, error) {
 	if err != nil {
 		return nil, err
 	}
-	github, err := gh.New()
-	if err != nil {
-		return nil, err
-	}
-
 	return install.New(install.Options{
-		Backends:   registry.Backends{string(spec.BackendGitHub): github},
 		StoreDir:   storeDir,
 		BinDir:     cmd.String("bin"),
 		Platform:   registry.CurrentPlatform(),

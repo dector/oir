@@ -28,6 +28,7 @@ type HTTPClient interface {
 }
 type Options struct {
 	Sources  []Source
+	Bundled  []Entry
 	CacheDir string
 	Client   HTTPClient
 	Now      func() time.Time
@@ -187,7 +188,10 @@ func (c *Catalog) Refresh(ctx context.Context) error {
 
 // Entries uses a usable stale snapshot only when automatic refresh fails.
 func (c *Catalog) Entries(ctx context.Context) ([]Entry, error) {
-	var result []Entry
+	return c.entries(ctx, append([]Entry(nil), c.options.Bundled...))
+}
+
+func (c *Catalog) entries(ctx context.Context, result []Entry) ([]Entry, error) {
 	for _, source := range c.options.Sources {
 		snap, entries, cacheErr := c.load(source)
 		if cacheErr != nil || c.options.Now().Sub(snap.Fetched) > 24*time.Hour {

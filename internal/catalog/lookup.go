@@ -10,6 +10,8 @@ import (
 	"github.com/dector/oir/internal/spec"
 )
 
+const BundledSource = "bundled"
+
 // Resolution keeps provenance separate from the installer input.
 type Resolution struct {
 	Spec   spec.Spec
@@ -22,8 +24,8 @@ func Explicit(raw string) bool {
 	return strings.ContainsAny(target, "/:")
 }
 
-// Resolve checks user aliases before loading registries. Fresh misses never
-// cause another download; Entries alone owns the cache policy.
+// Resolve checks user and bundled aliases before loading registries. Fresh
+// misses never cause another download.
 func (c *Catalog) Resolve(ctx context.Context, raw string, users []alias.Entry) (Resolution, error) {
 	raw = strings.TrimSpace(raw)
 	if Explicit(raw) {
@@ -39,16 +41,14 @@ func (c *Catalog) Resolve(ctx context.Context, raw string, users []alias.Entry) 
 		}
 	}
 	if winner.Key == "" {
-		entries, err := c.Entries(ctx)
+		winner = findEntry(c.options.Bundled, name)
+	}
+	if winner.Key == "" {
+		entries, err := c.entries(ctx, nil)
 		if err != nil {
 			return Resolution{}, err
 		}
-		for _, e := range entries {
-			if e.Key == name {
-				winner = e
-				break
-			}
-		}
+		winner = findEntry(entries, name)
 	}
 	if winner.Key == "" {
 		return Resolution{}, fmt.Errorf("no tool registered with name %q; try oir refresh", name)
@@ -61,6 +61,15 @@ func (c *Catalog) Resolve(ctx context.Context, raw string, users []alias.Entry) 
 		sp.Version = version
 	}
 	return Resolution{Spec: sp, Source: winner.Source}, nil
+}
+
+func findEntry(entries []Entry, name string) Entry {
+	for _, e := range entries {
+		if e.Key == name {
+			return e
+		}
+	}
+	return Entry{}
 }
 
 // Merge deduplicates names using user precedence, then source registration order.
