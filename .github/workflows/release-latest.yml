@@ -41,7 +41,7 @@ jobs:
             arch="${target#*/}"
             asset_base="oir-${os}-${arch}"
             asset="dist/${asset_base}-${SHORT_SHA}.tar.gz"
-            stable_asset="dist/${asset_base}.tar.gz"
+            stable_asset="dist/${asset_base}-latest.tar.gz"
 
             GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
               go build -trimpath -ldflags "$LDFLAGS" -o dist/oir ./cmd/cli
