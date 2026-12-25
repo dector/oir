@@ -39,7 +39,9 @@ jobs:
           for target in linux/amd64 linux/arm64; do
             os="${target%/*}"
             arch="${target#*/}"
-            asset="oir-${os}-${arch}-${SHORT_SHA}.tar.gz"
+            asset_base="oir-${os}-${arch}"
+            asset="dist/${asset_base}-${SHORT_SHA}.tar.gz"
+            stable_asset="dist/${asset_base}.tar.gz"
 
             GOOS="$os" GOARCH="$arch" CGO_ENABLED=0 \
               go build -trimpath -ldflags "$LDFLAGS" -o dist/oir ./cmd/cli
@@ -48,7 +50,8 @@ jobs:
             tar --sort=name \
                 --mtime='@0' \
                 --owner=0 --group=0 --numeric-owner \
-                -C dist -cf - oir | gzip -n > "dist/${asset}"
+                -C dist -cf - oir | gzip -n > "$asset"
+            cp -- "$asset" "$stable_asset"
           done
 
       - name: Replace latest release
