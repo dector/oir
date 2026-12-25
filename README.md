@@ -8,6 +8,9 @@
 curl -fsSL dector.space/install/oir | bash
 ```
 
+The installer uses `/usr/local/bin/oir` when run as root and
+`$HOME/.local/bin/oir` otherwise.
+
 ### Update `oir`
 
 ```sh

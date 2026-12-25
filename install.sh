@@ -12,7 +12,7 @@ install_oir__0_v0() {
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local os_11="${command_0}"
+    local os_12="${command_0}"
     local command_1
     command_1="$(uname -m)"
     __status=$?
@@ -20,97 +20,112 @@ install_oir__0_v0() {
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local machine_12="${command_1}"
-    local arch_13=""
-    if [ "$(( $([ "_${os_11}" != "_Linux" ]; echo $?) && $([ "_${machine_12}" != "_x86_64" ]; echo $?) ))" != 0 ]; then
-        arch_13="amd64"
-    elif [ "$(( $([ "_${os_11}" != "_Linux" ]; echo $?) && $([ "_${machine_12}" != "_aarch64" ]; echo $?) ))" != 0 ]; then
-        arch_13="arm64"
+    local machine_13="${command_1}"
+    local arch_14=""
+    if [ "$(( $([ "_${os_12}" != "_Linux" ]; echo $?) && $([ "_${machine_13}" != "_x86_64" ]; echo $?) ))" != 0 ]; then
+        arch_14="amd64"
+    elif [ "$(( $([ "_${os_12}" != "_Linux" ]; echo $?) && $([ "_${machine_13}" != "_aarch64" ]; echo $?) ))" != 0 ]; then
+        arch_14="arm64"
     else
-        local error_14="Unsupported platform: ${os_11}/${machine_12} (expected Linux AMD64 or ARM64)."
+        local error_15="Unsupported platform: ${os_12}/${machine_13} (expected Linux AMD64 or ARM64)."
         printf '%s
-' "${error_14}" >&2
-        __status=$?
-        ret_install_oir0_v0=''
-        return 1
-    fi
-    test -n "$HOME"
-    __status=$?
-    if [ "${__status}" != 0 ]; then
-        printf '%s
-' 'HOME must be set.' >&2
+' "${error_15}" >&2
         __status=$?
         ret_install_oir0_v0=''
         return 1
     fi
     local command_2
-    command_2="$(printf '%s' "$HOME/.local/bin")"
+    command_2="$(id -u)"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local bin_dir_15="${command_2}"
-    local dest_16="${bin_dir_15}/oir"
-    test ! -e "${dest_16}" && test ! -L "${dest_16}"
+    local uid_16="${command_2}"
+    local bin_dir_17="/usr/local/bin"
+    if [ "$([ "_${uid_16}" != "_0" ]; echo $?)" != 0 ]; then
+        printf '%s
+' 'Running as root; oir will be installed in /usr/local/bin.' >&2
+        __status=$?
+    else
+        test -n "$HOME"
+        __status=$?
+        if [ "${__status}" != 0 ]; then
+            printf '%s
+' 'HOME must be set.' >&2
+            __status=$?
+            ret_install_oir0_v0=''
+            return 1
+        fi
+        local command_3
+        command_3="$(printf '%s' "$HOME/.local/bin")"
+        __status=$?
+        if [ "${__status}" != 0 ]; then
+            ret_install_oir0_v0=''
+            return "${__status}"
+        fi
+        bin_dir_17="${command_3}"
+    fi
+    local dest_18="${bin_dir_17}/oir"
+    test ! -e "${dest_18}" && test ! -L "${dest_18}"
     __status=$?
     if [ "${__status}" != 0 ]; then
-        local error_17="${dest_16} already exists. To update an existing oir install, run: oir self up"
+        local error_19="${dest_18} already exists. To update an existing oir install, run: oir self up"
         printf '%s
-' "${error_17}" >&2
+' "${error_19}" >&2
         __status=$?
         ret_install_oir0_v0=''
         return 1
     fi
-    mkdir -p -- "${bin_dir_15}"
+    mkdir -p -- "${bin_dir_17}"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local command_3
-    command_3="$(mktemp -d -- "${bin_dir_15}/.oir-install.XXXXXX")"
+    local command_4
+    command_4="$(mktemp -d -- "${bin_dir_17}/.oir-install.XXXXXX")"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local stage_18="${command_3}"
-    oir_stage="${stage_18}"; trap 'rm -rf -- "$oir_stage"' EXIT
+    local stage_20="${command_4}"
+    oir_stage="${stage_20}"; trap 'rm -rf -- "$oir_stage"' EXIT
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    local archive_19="${stage_18}/oir.tar.gz"
-    local binary_20="${stage_18}/oir"
-    local url_21="https://github.com/dector/oir/releases/download/latest/oir-linux-${arch_13}-latest.tar.gz"
-    curl -fsSL --output "${archive_19}" "${url_21}"
+    local archive_21="${stage_20}/oir.tar.gz"
+    local binary_22="${stage_20}/oir"
+    local url_23="https://github.com/dector/oir/releases/download/latest/oir-linux-${arch_14}-latest.tar.gz"
+    curl -fsSL --output "${archive_21}" "${url_23}"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    tar -xOzf "${archive_19}" oir > "${binary_20}"
+    tar -xOzf "${archive_21}" oir > "${binary_22}"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    test -s "${binary_20}" && chmod 755 -- "${binary_20}"
+    test -s "${binary_22}" && chmod 755 -- "${binary_22}"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
     # Publish atomically without replacing a file or symlink created during the download.
-    ln -T -- "${binary_20}" "${dest_16}"
+    ln -T -- "${binary_22}" "${dest_18}"
     __status=$?
     if [ "${__status}" != 0 ]; then
         ret_install_oir0_v0=''
         return "${__status}"
     fi
-    echo "Installed oir to ${dest_16}"
+    echo "Installed oir to ${dest_18}"
 }
 
 install_oir__0_v0

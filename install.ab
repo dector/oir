@@ -15,11 +15,17 @@ fun install_oir(): Null? {
         }
     }
 
-    $ test -n "\$HOME" $ failed {
-        trust $ printf '%s\n' 'HOME must be set.' >&2 $
-        fail 1
+    const uid = $ id -u $?
+    let bin_dir = "/usr/local/bin"
+    if uid == "0" {
+        trust $ printf '%s\n' 'Running as root; oir will be installed in /usr/local/bin.' >&2 $
+    } else {
+        $ test -n "\$HOME" $ failed {
+            trust $ printf '%s\n' 'HOME must be set.' >&2 $
+            fail 1
+        }
+        bin_dir = $ printf '%s' "\$HOME/.local/bin" $?
     }
-    const bin_dir = $ printf '%s' "\$HOME/.local/bin" $?
     const dest = "{bin_dir}/oir"
     $ test ! -e "{dest}" && test ! -L "{dest}" $ failed {
         const error = "{dest} already exists. To update an existing oir install, run: oir self up"
