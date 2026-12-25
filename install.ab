@@ -1,0 +1,47 @@
+// Regenerate with Amber 0.6.0-alpha:
+// amber build --target bash-3.2 --no-proc bshchk install.ab install.sh && sed -i 's/[[:blank:]]*$//' install.sh
+
+fun install_oir(): Null? {
+    const os = $ uname -s $?
+    const machine = $ uname -m $?
+    let arch = ""
+    if {
+        os == "Linux" and machine == "x86_64": arch = "amd64"
+        os == "Linux" and machine == "aarch64": arch = "arm64"
+        else {
+            const error = "Unsupported platform: {os}/{machine} (expected Linux AMD64 or ARM64)."
+            trust $ printf '%s\n' "{error}" >&2 $
+            fail 1
+        }
+    }
+
+    $ test -n "\$HOME" $ failed {
+        trust $ printf '%s\n' 'HOME must be set.' >&2 $
+        fail 1
+    }
+    const bin_dir = $ printf '%s' "\$HOME/.local/bin" $?
+    const dest = "{bin_dir}/oir"
+    $ test ! -e "{dest}" && test ! -L "{dest}" $ failed {
+        const error = "{dest} already exists. To update an existing oir install, run: oir self up"
+        trust $ printf '%s\n' "{error}" >&2 $
+        fail 1
+    }
+
+    $ mkdir -p -- "{bin_dir}" $?
+    const stage = $ mktemp -d -- "{bin_dir}/.oir-install.XXXXXX" $?
+    $ oir_stage="{stage}"; trap 'rm -rf -- "\$oir_stage"' EXIT $?
+    const archive = "{stage}/oir.tar.gz"
+    const binary = "{stage}/oir"
+    const url = "https://github.com/dector/oir/releases/download/latest/oir-linux-{arch}-latest.tar.gz"
+    $ curl -fsSL --output "{archive}" "{url}" $?
+    $ tar -xOzf "{archive}" oir > "{binary}" $?
+    $ test -s "{binary}" && chmod 755 -- "{binary}" $?
+
+    // Publish atomically without replacing a file or symlink created during the download.
+    $ ln -T -- "{binary}" "{dest}" $?
+    echo("Installed oir to {dest}")
+}
+
+main {
+    install_oir()?
+}

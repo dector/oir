@@ -1,0 +1,48 @@
+name: check-installer
+
+on:
+  pull_request:
+    paths:
+      - install.ab
+      - install.sh
+      - .github/workflows/check-installer.yml
+  push:
+    branches:
+      - trunk
+    paths:
+      - install.ab
+      - install.sh
+      - .github/workflows/check-installer.yml
+
+permissions:
+  contents: read
+
+jobs:
+  check-installer:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install pinned Amber compiler
+        shell: bash
+        env:
+          AMBER_VERSION: 0.6.0-alpha
+          AMBER_SHA256: 578d3d6335aca1bfc902477a1553561990505a8727ecd9b848af20a072867ee4
+        run: |
+          amber_dir="$(mktemp -d)"
+          archive="$amber_dir/amber.tar.xz"
+          curl -fsSL --output "$archive" \
+            "https://github.com/amber-lang/amber/releases/download/${AMBER_VERSION}/amber-linux-gnu-x86_64.tar.xz"
+          printf '%s  %s\n' "$AMBER_SHA256" "$archive" | sha256sum --check
+          tar -xJf "$archive" -C "$amber_dir" amber
+          echo "$amber_dir" >> "$GITHUB_PATH"
+
+      - name: Regenerate and check installer
+        shell: bash
+        run: |
+          amber build --target bash-3.2 --no-proc bshchk install.ab install.sh
+          sed -i 's/[[:blank:]]*$//' install.sh
+          bash -n install.sh
+          git diff --exit-code -- install.sh

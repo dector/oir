@@ -63,7 +63,7 @@ jobs:
             gh release delete latest --cleanup-tag --yes
           fi
 
-          gh release create latest dist/oir-*.tar.gz \
+          gh release create latest dist/oir-*.tar.gz install.sh \
             --title "latest" \
             --notes "Automated build from ${GITHUB_SHA}" \
             --latest

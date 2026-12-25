@@ -1,5 +1,11 @@
 # oir
 
+## Install latest `oir` snapshot
+
+```sh
+curl -fsSL https://github.com/dector/oir/releases/download/latest/install.sh | bash
+```
+
 ## Update Oir itself
 
 ```sh
