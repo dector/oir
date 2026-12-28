@@ -13,7 +13,10 @@ var makeCatalog = catalog.New
 
 func commandCatalog(cmd *cli.Command) (*catalog.Catalog, error) {
 	return makeCatalog(catalog.Options{
-		Bundled: []catalog.Entry{{Key: "flutter", Spec: "vendor:flutter", Source: catalog.BundledSource}},
-		Warn:    func(err error) { fmt.Fprintf(cmd.ErrWriter, "warning: %v; using cached registry\n", err) },
+		Bundled: []catalog.Entry{
+			{Key: "android", Spec: "vendor:android", Source: catalog.BundledSource},
+			{Key: "flutter", Spec: "vendor:flutter", Source: catalog.BundledSource},
+		},
+		Warn: func(err error) { fmt.Fprintf(cmd.ErrWriter, "warning: %v; using cached registry\n", err) },
 	})
 }

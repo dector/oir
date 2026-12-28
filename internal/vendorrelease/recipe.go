@@ -3,8 +3,9 @@ package vendorrelease
 import "github.com/dector/oir/internal/registry"
 
 type recipe struct {
-	json       jsonRecipe
-	executable string // path inside the unpacked SDK, after collapsing its outer directory
+	json           jsonRecipe
+	latestBinaries map[registry.Platform]string // raw binaries with adjacent .sha256 files
+	executable     string                       // installed path, relative to the staging directory
 }
 
 type jsonRecipe struct {
@@ -13,6 +14,13 @@ type jsonRecipe struct {
 }
 
 var recipes = map[string]recipe{
+	"android": {
+		executable: "android",
+		latestBinaries: map[registry.Platform]string{
+			{OS: "linux", Arch: "amd64"}: "https://dl.google.com/android/cli/latest/linux_x86_64/android",
+			{OS: "linux", Arch: "arm64"}: "https://dl.google.com/android/cli/latest/linux_arm64/android",
+		},
+	},
 	"flutter": {
 		executable: "bin/flutter",
 		json: jsonRecipe{

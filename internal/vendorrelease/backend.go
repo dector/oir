@@ -43,13 +43,19 @@ func (b *Backend) Resolve(ctx context.Context, _, tool, version string) (*regist
 	if !ok {
 		return nil, fmt.Errorf("no bundled vendor recipe for %q", tool)
 	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if r.latestBinaries != nil {
+		address, ok := r.latestBinaries[b.platform]
+		if !ok {
+			return nil, fmt.Errorf("%s has no bundled recipe for %s/%s", tool, b.platform.OS, b.platform.Arch)
+		}
+		return b.resolveLatestBinary(ctx, address, version)
+	}
 	address, ok := r.json.manifests[b.platform]
 	if !ok {
 		return nil, fmt.Errorf("%s has no bundled recipe for %s/%s", tool, b.platform.OS, b.platform.Arch)
 	}
-
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
 	res, err := b.get(ctx, address)
 	if err != nil {
 		return nil, fmt.Errorf("fetch release manifest: %w", err)
@@ -72,7 +78,32 @@ func (b *Backend) Resolve(ctx context.Context, _, tool, version string) (*regist
 	if err != nil {
 		return nil, err
 	}
-	return decodeRelease(fields, version)
+	return decodeRelease(fields, version, true)
+}
+
+func (b *Backend) resolveLatestBinary(ctx context.Context, address, version string) (*registry.Release, error) {
+	if version != "" {
+		return nil, fmt.Errorf("only the latest release is supported; omit @version")
+	}
+	res, err := b.get(ctx, address+".sha256")
+	if err != nil {
+		return nil, fmt.Errorf("fetch binary checksum: %w", err)
+	}
+	defer res.Body.Close()
+	const maxChecksum = 1024
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxChecksum+1))
+	if err != nil {
+		return nil, fmt.Errorf("read binary checksum: %w", err)
+	}
+	if len(data) > maxChecksum {
+		return nil, fmt.Errorf("binary checksum response exceeds %d bytes", maxChecksum)
+	}
+
+	// The URL is unversioned. The installer uses the digest to tell whether
+	// the binary in the latest slot has changed.
+	return decodeRelease(map[string]any{
+		"version": "latest", "url": address, "sha256": strings.TrimSpace(string(data)),
+	}, version, false)
 }
 
 func queryRelease(ctx context.Context, filter string, input any, platform registry.Platform, version string) (map[string]any, error) {
@@ -110,7 +141,7 @@ func queryRelease(ctx context.Context, filter string, input any, platform regist
 
 var versionRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
-func decodeRelease(fields map[string]any, requested string) (*registry.Release, error) {
+func decodeRelease(fields map[string]any, requested string, requiresFull bool) (*registry.Release, error) {
 	version, _ := fields["version"].(string)
 	if !versionRE.MatchString(version) || strings.HasSuffix(version, ".") {
 		return nil, fmt.Errorf("release query returned an invalid version: %q", version)
@@ -132,18 +163,21 @@ func decodeRelease(fields map[string]any, requested string) (*registry.Release, 
 	}
 	sum, _ := fields["sha256"].(string)
 	if _, err := hex.DecodeString(sum); err != nil || len(sum) != 2*sha256.Size {
-		return nil, fmt.Errorf("release query must return a SHA-256 checksum")
+		return nil, fmt.Errorf("release must provide a SHA-256 checksum")
 	}
 	return &registry.Release{
 		Tag:          version,
 		Primary:      &registry.Asset{Name: name, URL: address, Digest: "sha256:" + strings.ToLower(sum)},
-		RequiresFull: true,
+		RequiresFull: requiresFull,
 	}, nil
 }
 
 func (b *Backend) Materialize(ctx context.Context, req registry.MaterializeRequest) (string, error) {
 	r, ok := recipes[req.Repo]
-	if !ok || !req.Full {
+	if !ok {
+		return "", fmt.Errorf("no bundled vendor recipe for %q", req.Repo)
+	}
+	if r.latestBinaries == nil && !req.Full {
 		return "", fmt.Errorf("%s requires a full vendor bundle", req.Repo)
 	}
 	download, err := os.CreateTemp(req.Dir, ".oir-download-*")
@@ -160,11 +194,20 @@ func (b *Backend) Materialize(ctx context.Context, req registry.MaterializeReque
 	if closeErr != nil {
 		return "", closeErr
 	}
+	binary := filepath.Join(req.Dir, r.executable)
+	if r.latestBinaries != nil {
+		if err := os.Chmod(download.Name(), 0o755); err != nil {
+			return "", err
+		}
+		if err := os.Rename(download.Name(), binary); err != nil {
+			return "", err
+		}
+		return binary, nil
+	}
 	if err := archive.ExtractPackage(download.Name(), req.Dir); err != nil {
 		return "", fmt.Errorf("extract vendor bundle: %w", err)
 	}
 
-	binary := filepath.Join(req.Dir, r.executable)
 	info, err := os.Lstat(binary)
 	if err != nil {
 		return "", fmt.Errorf("locate vendor executable: %w", err)

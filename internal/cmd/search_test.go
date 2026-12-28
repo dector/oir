@@ -14,7 +14,7 @@ func TestSearchRegistry(t *testing.T) {
 	for _, command := range []string{"search", "s"} {
 		t.Run(command, func(t *testing.T) {
 			got := strings.Fields(run(t, command, "O"))
-			want := "oir gh:dector/oir official ror gh:dector/ror official"
+			want := "android vendor:android bundled oir gh:dector/oir official ror gh:dector/ror official"
 			if strings.Join(got, " ") != want {
 				t.Fatalf("got %v, want %q", got, want)
 			}
@@ -43,7 +43,7 @@ func TestSearchUserAliasesOverrideRegistry(t *testing.T) {
 	}
 
 	got := strings.Join(strings.Fields(run(t, "search", "o")), " ")
-	want := "oir gh:dector/oir official other gh:example/other user ror gh:example/custom user"
+	want := "android vendor:android bundled oir gh:dector/oir official other gh:example/other user ror gh:example/custom user"
 	if got != want {
 		t.Fatalf("got %q, want %q", got, want)
 	}
